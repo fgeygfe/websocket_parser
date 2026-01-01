@@ -1,0 +1,8 @@
+{
+  "import": [
+    "websocket_parser/lib/lexer",
+    "websocket_parser/lib/parser",
+    "websocket_parser/lib/ast"
+  ]
+}
+

@@ -1,0 +1,7 @@
+.DS_Store
+target/
+.mooncakes/
+.moonagent/
+# 自动生成的文件
+src/lib/parser/parser.mbt
+src/lib/parser/parser.mbt.map.json

@@ -1,0 +1,157 @@
+// WebSocket Frame Parser using MoonYacc
+// This parser parses WebSocket frame structure from token stream
+
+%derive<Show> Token
+%derive<Show> ParseError
+%position<Int>
+%start websocket_frame
+
+// Tokens
+%token EOF
+%token<Byte> FIRST_BYTE              // 第一个字节：FIN + RSV + Opcode
+%token<Byte> SECOND_BYTE             // 第二个字节：MASK + Payload Length (7 bits)
+%token<(Byte, Byte)> EXTENDED_LENGTH_16 // 扩展长度（16位，2字节）
+%token<(Byte, Byte, Byte, Byte, Byte, Byte, Byte, Byte)> EXTENDED_LENGTH_64 // 扩展长度（64位，8字节）
+%token<(Byte, Byte, Byte, Byte)> MASKING_KEY // 掩码键（4字节）
+%token<Byte> PAYLOAD_BYTE            // 负载数据字节
+
+// Type definitions
+%type<@ast.Frame> websocket_frame
+%type<Int> payload_length_value
+%type<Int> extended_length_opt
+%type<Option[Array[Byte]]> masking_key_opt
+%type<Array[Byte]> payload_data
+
+%%
+
+websocket_frame
+  : FIRST_BYTE SECOND_BYTE extended_length_opt masking_key_opt payload_data EOF
+    {
+      let first = $1
+      let second = $2
+      let extended_len = $3
+      let mask_key = $4
+      let payload = $5
+      
+      // 计算实际负载长度
+      let len_7bit = second.to_int() & 0x7F
+      let plen = if len_7bit == 126 || len_7bit == 127 {
+        extended_len
+      } else {
+        len_7bit
+      }
+      
+      // 解析第一个字节
+      let fin = ((first.to_int() & 0x80) != 0)
+      let rsv1 = ((first.to_int() & 0x40) != 0)
+      let rsv2 = ((first.to_int() & 0x20) != 0)
+      let rsv3 = ((first.to_int() & 0x10) != 0)
+      let opcode_val = (first.to_int() & 0x0F)
+      
+      // 解析操作码
+      let opcode = match opcode_val {
+        0x0 => @ast.Continuation
+        0x1 => @ast.Text
+        0x2 => @ast.Binary
+        0x8 => @ast.Close
+        0x9 => @ast.Ping
+        0xA => @ast.Pong
+        _ => @ast.Text
+      }
+      
+      // 解析第二个字节
+      let masked = ((second.to_int() & 0x80) != 0)
+      
+      // 如果负载被掩码，需要解码
+      let decoded_payload = match mask_key {
+        Some(key) => {
+          let arr : Array[Byte] = {
+            let mut result : Array[Byte] = []
+            for i = 0; i < payload.length(); i = i + 1 {
+              let key_byte = key[i % 4]
+              let decoded_val = payload[i].to_int() ^ key_byte.to_int()
+              let decoded_byte = decoded_val.unsafe_to_byte()
+              result.push(decoded_byte)
+            }
+            result
+          }
+          arr
+        }
+        None => payload
+      }
+      
+      @ast.Frame({
+        fin: fin,
+        rsv1: rsv1,
+        rsv2: rsv2,
+        rsv3: rsv3,
+        opcode: opcode,
+        masked: masked,
+        payload_length: plen,
+        masking_key: mask_key,
+        payload: decoded_payload
+      })
+    }
+  ;
+
+extended_length_opt
+  : EXTENDED_LENGTH_16
+    {
+      let tuple = $1
+      let (b1, b2) = tuple
+      (b1.to_int() << 8) | b2.to_int()
+    }
+  | EXTENDED_LENGTH_64
+    {
+      let tuple = $1
+      let (b1, b2, b3, b4, b5, b6, b7, b8) = tuple
+      (b5.to_int() << 24) | (b6.to_int() << 16) | (b7.to_int() << 8) | b8.to_int()
+    }
+  | 
+    {
+      -1  // 表示使用7位长度
+    }
+  ;
+
+payload_length_value
+  : SECOND_BYTE extended_length_opt
+    {
+      let len_7bit = $1.to_int() & 0x7F
+      if len_7bit == 126 || len_7bit == 127 {
+        $2
+      } else {
+        len_7bit
+      }
+    }
+  ;
+
+masking_key_opt
+  : MASKING_KEY
+    {
+      let tuple = $1
+      let (k1, k2, k3, k4) = tuple
+      Some([k1, k2, k3, k4])
+    }
+  | 
+    {
+      None
+    }
+  ;
+
+payload_data
+  : PAYLOAD_BYTE payload_data
+    {
+      [$1] + $2
+    }
+  | 
+    {
+      []
+    }
+  ;
+
+%%
+
+fn init {
+  ()
+}
+
